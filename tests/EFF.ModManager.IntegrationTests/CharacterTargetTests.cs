@@ -14,8 +14,10 @@ internal static class CharacterTargetTests
             [ReplaceBody]
             target.path=assets/beyond/arts/entity/actor/girl/chen/models/body.asset
             target.asset=S_actor_chen_body_lod0
+            lod.path=assets/beyond/arts/entity/actor/girl/chen/models/body_shared.asset
             lod.1.path=assets/beyond/arts/entity/actor/girl/chen/models/body_lod1.asset
             lod.1.asset=S_actor_chen_body_lod1
+            lod.2.asset=S_actor_chen_body_lod2
             [AttachEffectHair]
             target.prefab=assets/beyond/dynamicassets/gameplay/prefabs/characters/chr_0005_chen.prefab
             [ReplaceSecondCharacter]
@@ -36,7 +38,8 @@ internal static class CharacterTargetTests
         var resolved = catalog.Resolve(bindings);
         Require(resolved.Count == 2, "Character relations were duplicated by aliases, or borrowed source resources became targets.");
         var chen = resolved.Single(b => b.Identity == "chr_0005_chen");
-        Require(chen.Targets.Count == 3 && chen.Targets.Any(t => t.Asset.EndsWith("lod1")) &&
+        Require(chen.Targets.Count == 4 && chen.Targets.Any(t => t.Asset.EndsWith("lod1")) &&
+            chen.Targets.Any(t => t.Asset.EndsWith("lod2") && t.Path.EndsWith("body_shared.asset")) &&
             chen.Targets.Any(t => t.Path.EndsWith("chr_0005_chen.prefab")), "Mesh LODs or effect mount Prefab targets were omitted.");
         Require(catalog.Label(chen.Identity, false).StartsWith("陈千语") &&
             catalog.Label(chen.Identity, true).StartsWith("Chen Qianyu") &&

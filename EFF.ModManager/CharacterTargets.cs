@@ -62,17 +62,33 @@ internal sealed class CharacterTargets
         foreach (var section in ini.Where(s => s.Key.StartsWith("Replace", StringComparison.OrdinalIgnoreCase) ||
             s.Key.StartsWith("AttachEffect", StringComparison.OrdinalIgnoreCase)))
         {
+            void AddPath(string rawPath, string asset)
+            {
+                var path = rawPath.Replace('\\', '/');
+                var id = Regex.Match(path, @"(?:^|/)(chr_\d+_[a-z0-9]+)(?:_|/|\.)", RegexOptions.IgnoreCase);
+                var actor = Regex.Match(path, @"/entity/actor/[^/]+/([^/]+)/", RegexOptions.IgnoreCase);
+                var identity = id.Success ? id.Groups[1].Value : actor.Success ? actor.Groups[1].Value : "";
+                if (identity.Length == 0) return;
+                targets.Add((identity.ToLowerInvariant(), new(section.Key, rawPath, asset)));
+            }
+
             foreach (var field in section.Value.Where(p => p.Key.Equals("target.path", StringComparison.OrdinalIgnoreCase) ||
                 p.Key.Equals("target.prefab", StringComparison.OrdinalIgnoreCase) ||
                 Regex.IsMatch(p.Key, @"^lod\.\d+\.path$", RegexOptions.IgnoreCase)))
             {
-                var path = field.Value.Replace('\\', '/');
-                var id = Regex.Match(path, @"(?:^|/)(chr_\d+_[a-z0-9]+)(?:_|/|\.)", RegexOptions.IgnoreCase);
-                var actor = Regex.Match(path, @"/entity/actor/[^/]+/([^/]+)/", RegexOptions.IgnoreCase);
-                var identity = id.Success ? id.Groups[1].Value : actor.Success ? actor.Groups[1].Value : "";
-                if (identity.Length == 0) continue;
                 var assetKey = field.Key.EndsWith(".path", StringComparison.OrdinalIgnoreCase) ? field.Key[..^4] + "asset" : "";
-                targets.Add((identity.ToLowerInvariant(), new(section.Key, field.Value, section.Value.GetValueOrDefault(assetKey, ""))));
+                AddPath(field.Value, section.Value.GetValueOrDefault(assetKey, ""));
+            }
+
+            if (section.Value.TryGetValue("lod.path", out var sharedLodPath) && !string.IsNullOrWhiteSpace(sharedLodPath))
+            {
+                foreach (var field in section.Value)
+                {
+                    var match = Regex.Match(field.Key, @"^lod\.(\d+)\.asset$", RegexOptions.IgnoreCase);
+                    if (!match.Success) continue;
+                    if (section.Value.ContainsKey($"lod.{match.Groups[1].Value}.path")) continue;
+                    AddPath(sharedLodPath, field.Value);
+                }
             }
         }
         return targets.Distinct().GroupBy(t => t.Identity, StringComparer.OrdinalIgnoreCase)

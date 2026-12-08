@@ -15,6 +15,7 @@ internal static class WeaponTests
             format=3
             id=StableAuthor
             controls=ini
+            assembly_version=1
             [MeshBlade]
             path=meshes/MyBlade.effres
             [MaterialBlade]
@@ -25,8 +26,15 @@ internal static class WeaponTests
             target.path=assets/models/wpn_sword_0001/model.fbx
             target.asset=S_wpn_sword_0001_01_lod0
             TARGET.BUNDLE=old.ab
+            lod.path=assets/models/wpn_sword_0001/lods.fbx
+            lod.1.asset=S_wpn_sword_0001_01_lod1
             parts=PartBlade
             future_field=keep
+            [ResourcePhysics]
+            type=physics
+            path=physics/blade.effres
+            bind.0.rule=ReplaceBlade
+            bind.0.lod=1
             [ReplaceOldVfx]
             target.path=assets/models/wpn_sword_0001/model.fbx
             target.asset=S_wpn_sword_0001_vfx_01_lod0
@@ -78,6 +86,11 @@ internal static class WeaponTests
         var text = Encoding.Unicode.GetString(rewritten.AsSpan(2));
         var parsed = ModService.ParseIni(text.Split('\n'));
         var main = parsed["ReplaceBlade"];
+        var physics = parsed["ResourcePhysics"];
+        Require(main["lod.path"] == target.Meshes.First(m => m.Asset == main["lod.1.asset"]).Path &&
+            !main.ContainsKey("lod.1.path") && physics["bind.0.source.path"].EndsWith("/lods.fbx") &&
+            physics["bind.0.source.asset"] == "S_wpn_sword_0001_01_lod1",
+            "Retarget changed a compact Physics binding's immutable source or failed to update the shared LOD path.");
         Require(main["parts"] == "PartBlade" && !main.ContainsKey("target.bundle") && main["future_field"] == "keep", "Author parts/unknown fields were changed or stale Bundle hint survived.");
         Require(main["lod.4.asset"].EndsWith("lod5"), "Complete native LOD coverage was not written, including indexed non-renderer LODs.");
         var effects = parsed["AttachEffectBlade"];
@@ -103,10 +116,11 @@ internal static class WeaponTests
         var noVfx = target with { Meshes = target.Meshes.Where(m => !m.Role.Contains("vfx")).ToArray() };
         var withoutVfx = ModService.ParseIni(Encoding.Unicode.GetString(WeaponRetargeting.Rewrite(original, binding, noVfx).AsSpan(2)).Split('\n'));
         Require(!withoutVfx.ContainsKey("ReplaceOldVfx"), "A missing old VFX left an invalid empty rule or hid the old weapon.");
+        VerifyFewerLodPhysicsAndBoneEffect(folder);
         // Publication goes through the actual shipped declaration validator.
         Directory.CreateDirectory(Path.Combine(folder, "meshes"));
         File.WriteAllText(Path.Combine(folder, "meshes", "MyBlade.effres"), "native payload validated on demand");
-        var publishSource = "[Mod]\nformat=3\nid=StableAuthor\ncontrols=ini\n[MeshBlade]\npath=meshes/MyBlade.effres\n[PartBlade]\nmesh=MeshBlade\nvisible=1\n[ReplaceBlade]\ntarget.path=assets/models/wpn_sword_0001/model.fbx\ntarget.asset=S_wpn_sword_0001_01_lod0\nparts=PartBlade\n";
+        var publishSource = "[Mod]\nformat=3\nid=StableAuthor\ncontrols=ini\nassembly_version=1\n[MeshBlade]\npath=meshes/MyBlade.effres\n[PartBlade]\nmesh=MeshBlade\n[ReplaceBlade]\ntarget.path=assets/models/wpn_sword_0001/model.fbx\ntarget.asset=S_wpn_sword_0001_01_lod0\nparts=PartBlade\n";
         File.WriteAllText(iniPath, publishSource);
         original = File.ReadAllBytes(iniPath);
         binding = WeaponRetargeting.Bindings(iniPath).Single();
@@ -197,6 +211,76 @@ internal static class WeaponTests
         var broken = stream.ToArray(); BitConverter.GetBytes(int.MaxValue).CopyTo(broken, 88);
         try { _ = new GameDataTable(broken).Text(entry.Value); throw new Exception("Invalid table pointer accepted."); }
         catch (InvalidDataException) { }
+    }
+
+    private static void VerifyFewerLodPhysicsAndBoneEffect(string root)
+    {
+        var path = Path.Combine(root, "fewer-lod-physics.ini");
+        const string ini = """
+            [Mod]
+            format=3
+            id=PhysicsWeapon
+            controls=ini
+            assembly_version=1
+            [ReplaceBlade]
+            target.path=assets/models/wpn_sword_0001/model.fbx
+            target.asset=S_wpn_sword_0001_01_lod0
+            lod.path=assets/models/wpn_sword_0001/model.fbx
+            lod.1.asset=S_wpn_sword_0001_01_lod1
+            lod.2.asset=S_wpn_sword_0001_01_lod2
+            parts=PartBlade
+            [ResourcePhysics]
+            type=physics
+            path=physics/blade.effres
+            bind.0.rule=ReplaceBlade
+            bind.0.lod=0
+            bind.1.rule=ReplaceBlade
+            bind.1.lod=1
+            bind.2.rule=ReplaceBlade
+            bind.2.lod=2
+            [AttachEffectBone]
+            target.prefab=assets/prefabs/weapons/wpn_sword_0001.prefab
+            renderer=Mesh_all/lod0/Blade
+            target.path=assets/models/wpn_sword_0001/model.fbx
+            target.asset=S_wpn_sword_0001_01_lod0
+            bone=Root/WeaponBone
+            target_bones=Root,Root/WeaponBone
+            lod.1.renderer=Mesh_all/lod1/Blade
+            lod.1.path=assets/models/wpn_sword_0001/model.fbx
+            lod.1.asset=S_wpn_sword_0001_01_lod1
+            lod.1.bones=Root,Root/WeaponBone
+            lod_coverage=all
+            effect=ResourceSparks
+            """;
+        File.WriteAllText(path, ini);
+        var bytes = File.ReadAllBytes(path);
+        var binding = WeaponRetargeting.Bindings(path).Single();
+        var twoLodBones = new[] { "NewRoot", "NewRoot/WeaponBone" };
+        var twoLod = new WeaponTarget(
+            new WeaponChoice("wpn_sword_0009", "二阶刀", "Two Lod Blade", "assets/prefabs/weapons/wpn_sword_0009.prefab", "new.ab"),
+            [
+                new("assets/models/wpn_sword_0009/model.fbx", "S_wpn_sword_0009_01_lod0", "new.ab", "Mesh_all/lod0/Blade", 0, "_01", null, twoLodBones),
+                new("assets/models/wpn_sword_0009/model.fbx", "S_wpn_sword_0009_01_lod1", "new.ab", "Mesh_all/lod1/Blade", 1, "_01", null, twoLodBones),
+            ]);
+        var rewritten = ModService.ParseIni(Encoding.UTF8.GetString(WeaponRetargeting.Rewrite(bytes, binding, twoLod)).Split('\n'));
+        var phys = rewritten["ResourcePhysics"];
+        Require(phys.ContainsKey("bind.0.rule") && phys.ContainsKey("bind.1.rule") &&
+            !phys.ContainsKey("bind.2.rule") && !phys.ContainsKey("bind.2.lod") &&
+            phys["bind.1.source.asset"] == "S_wpn_sword_0001_01_lod1",
+            "Retargeting to a weapon with fewer LODs did not prune out-of-range Physics bind.N entries.");
+        var boneFx = rewritten["AttachEffectBone"];
+        Require(boneFx["target_bones"] == "NewRoot,NewRoot/WeaponBone" &&
+            boneFx["lod.1.bones"] == "NewRoot,NewRoot/WeaponBone",
+            "Retargeting a bone-mounted AttachEffect dropped target_bones or lod.N.bones.");
+
+        var nonSkinned = twoLod with
+        {
+            Meshes = twoLod.Meshes.Select(m => m with { Bones = null }).ToArray()
+        };
+        var rejected = false;
+        try { WeaponRetargeting.Rewrite(bytes, binding, nonSkinned); }
+        catch (IOException) { rejected = true; }
+        Require(rejected, "Retargeting a bone-mounted AttachEffect onto a non-skinned weapon was not rejected.");
     }
 
     private static void Require(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

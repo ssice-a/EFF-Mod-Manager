@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace EffModManager;
 
@@ -54,11 +55,7 @@ internal static class ModService
         string Value(string key) => metadata.GetValueOrDefault(key, "").Trim();
         var id = Value("id");
         var name = First(Value("name"), Value("title"), Path.GetFileName(folder), id);
-        var hotkeys = sections
-            .Where(section => section.Key.StartsWith("Key", StringComparison.OrdinalIgnoreCase) && section.Value.TryGetValue("key", out var key) && !string.IsNullOrWhiteSpace(key))
-            .Select(section => $"{section.Value["key"].Trim()}  ·  {section.Key}")
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var hotkeys = ExtractHotkeys(sections);
 
         return new ModEntry
         {
@@ -75,24 +72,69 @@ internal static class ModService
         };
     }
 
+    private static List<string> ExtractHotkeys(Dictionary<string, Dictionary<string, string>> sections)
+    {
+        var result = new List<string>();
+        foreach (var (name, values) in sections)
+        {
+            if ((name.StartsWith("Key", StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith("Event", StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith("Animation", StringComparison.OrdinalIgnoreCase)) &&
+                values.TryGetValue("key", out var key) && !string.IsNullOrWhiteSpace(key))
+            {
+                result.Add($"{key.Trim()}  ·  {name}");
+                continue;
+            }
+            if (name.StartsWith("Rule", StringComparison.OrdinalIgnoreCase) &&
+                values.TryGetValue("on", out var on))
+            {
+                var match = Regex.Match(on.Trim(), @"^key\.(?:press|release|hold)\((.+)\)$", RegexOptions.IgnoreCase);
+                if (match.Success && !string.IsNullOrWhiteSpace(match.Groups[1].Value))
+                    result.Add($"{match.Groups[1].Value.Trim()}  ·  {name}");
+            }
+        }
+        return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
     internal static Dictionary<string, Dictionary<string, string>> ParseIni(IEnumerable<string> lines)
     {
         var sections = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, string>? current = null;
+        string? currentName = null;
+        string? continuation = null;
         foreach (var raw in lines)
         {
             var line = raw.Trim();
             if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#')) continue;
             if (line.StartsWith('[') && line.EndsWith(']'))
             {
+                continuation = null;
                 var name = line[1..^1].Trim();
-                if (name.Length == 0) { current = null; continue; }
+                if (name.Length == 0) { current = null; currentName = null; continue; }
+                currentName = name;
                 if (!sections.TryGetValue(name, out current)) sections[name] = current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 continue;
             }
+            if (continuation is not null && current is not null && raw.Length > 0 && (raw[0] == ' ' || raw[0] == '\t'))
+            {
+                current[continuation] = current[continuation].Length == 0 ? line : current[continuation] + "\n" + line;
+                continue;
+            }
+            continuation = null;
             var separator = line.IndexOf('=');
             if (separator <= 0 || current is null) continue;
-            current[line[..separator].Trim()] = line[(separator + 1)..].Trim();
+            var key = line[..separator].Trim();
+            current[key] = line[(separator + 1)..].Trim();
+            if (currentName is not null &&
+                ((currentName.StartsWith("Rule", StringComparison.OrdinalIgnoreCase) &&
+                  (key.Equals("when", StringComparison.OrdinalIgnoreCase) ||
+                   key.Equals("do", StringComparison.OrdinalIgnoreCase) ||
+                   key.Equals("match", StringComparison.OrdinalIgnoreCase))) ||
+                 (currentName.StartsWith("Action", StringComparison.OrdinalIgnoreCase) &&
+                  key.Equals("code", StringComparison.OrdinalIgnoreCase))))
+            {
+                continuation = key;
+            }
         }
         return sections;
     }
@@ -330,9 +372,9 @@ internal static class ModService
             throw new IOException(LanguageService.Instance["mods.nameInvalid"]);
         var original = File.ReadAllBytes(mod.IniPath);
         var sections = ParseIni(File.ReadAllLines(mod.IniPath));
-        var values = new Dictionary<string, string?> { ["name"] = name };
+        var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["name"] = name };
         if (sections.TryGetValue("Mod", out var metadata) && metadata.ContainsKey("title")) values["title"] = name;
-        var updated = UpdateIni(original, new Dictionary<string, IReadOnlyDictionary<string, string?>> { ["Mod"] = values });
+        var updated = UpdateIni(original, new Dictionary<string, IReadOnlyDictionary<string, string?>>(StringComparer.OrdinalIgnoreCase) { ["Mod"] = values });
         WriteBytesAtomic(mod.IniPath, updated);
         mod.Name = name;
     }
@@ -365,8 +407,8 @@ internal static class ModService
                 var line = lines[i].Content.Trim();
                 if (line.StartsWith('[') && line.EndsWith(']')) current = line[1..^1].Trim();
                 if (!current.Equals(section.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#')) continue;
                 insert = i + 1;
-                if (line.StartsWith(';') || line.StartsWith('#')) continue;
                 var equal = line.IndexOf('=');
                 if (equal <= 0 || !section.Value.TryGetValue(line[..equal].Trim(), out var value)) continue;
                 found.Add(line[..equal].Trim());

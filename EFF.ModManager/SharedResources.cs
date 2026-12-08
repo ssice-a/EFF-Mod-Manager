@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace EffModManager;
 
-internal sealed record SharedResourceSettings(string Format, string ResourceRoot, string IndexWorkspace = "");
+internal sealed record SharedResourceSettings(string Format, string ResourceRoot, string IndexWorkspace = "", string AnimeStudio = "");
 
 internal static class SharedResources
 {
@@ -45,16 +45,31 @@ internal static class SharedResources
         }
     }
 
+    private static SharedResourceSettings? ReadSettings()
+    {
+        try
+        {
+            var settings = JsonSerializer.Deserialize<SharedResourceSettings>(File.ReadAllText(SettingsPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return settings?.Format == Format ? settings : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
     internal static void SetResourceRoot(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("请选择资源根目录。", nameof(path));
         path = Path.GetFullPath(path);
         Directory.CreateDirectory(path);
         Directory.CreateDirectory(MetadataRoot);
+        var settings = ReadSettings() ?? new SharedResourceSettings(Format, path, IndexWorkspace);
         var temp = SettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(new SharedResourceSettings(Format, path, IndexWorkspace),
+            File.WriteAllText(temp, JsonSerializer.Serialize(settings with { ResourceRoot = path },
                 new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true }));
             File.Move(temp, SettingsPath, true);
         }
@@ -66,14 +81,7 @@ internal static class SharedResources
         if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("请选择完整索引工作区。", nameof(path));
         path = Path.GetFullPath(path);
         Directory.CreateDirectory(MetadataRoot);
-        SharedResourceSettings? settings = null;
-        try
-        {
-            settings = JsonSerializer.Deserialize<SharedResourceSettings>(File.ReadAllText(SettingsPath),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        settings = settings?.Format == Format ? settings : new SharedResourceSettings(Format, ResourceRoot);
+        var settings = ReadSettings() ?? new SharedResourceSettings(Format, ResourceRoot);
         var temp = SettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

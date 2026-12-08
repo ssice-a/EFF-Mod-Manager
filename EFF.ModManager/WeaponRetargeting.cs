@@ -33,6 +33,7 @@ internal static class WeaponRetargeting
         var ini = ModService.ParseIni(reader.ReadToEnd().Split('\n'));
         var actual = Bindings(ini).SingleOrDefault(b => b.Id.Equals(binding.Id, StringComparison.OrdinalIgnoreCase));
         if (actual is null || !actual.Sections.SequenceEqual(binding.Sections)) throw new IOException(LanguageService.Instance["weapon.changed"]);
+        var compactAssembly = ini["Mod"].GetValueOrDefault("assembly_version") == "1";
         var changes = new Dictionary<string, IReadOnlyDictionary<string, string?>>(StringComparer.OrdinalIgnoreCase);
         var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var covered = new HashSet<(string Path, string Asset)>();
@@ -40,7 +41,10 @@ internal static class WeaponRetargeting
         {
             var old = ini[name];
             var attach = IsAttach(name);
-            // Part-mounted effects follow Replace; only explicit game targets are edited here.
+            // Part-only effects without target.prefab follow Replace automatically;
+            // AttachEffect sections with explicit weapon target.prefab have their
+            // game prefab/renderer/LOD targets updated here while preserving part=.
+            var boneMount = attach && !string.IsNullOrEmpty(old.GetValueOrDefault("bone"));
             var role = WeaponCatalog.Role(old.GetValueOrDefault("target.asset", ""));
             var candidates = target.Meshes.Where(m => !attach || m.Renderer.Length > 0).ToArray();
             var family = candidates.Where(m => m.Role == role).OrderBy(m => m.Lod).ToArray();
@@ -70,28 +74,30 @@ internal static class WeaponRetargeting
             {
                 key = key.ToLowerInvariant();
                 return key is "target.path" or "target.asset" or "target.bundle" ||
+                    !attach && key == "lod.path" ||
                     Regex.IsMatch(key, @"^lod\.\d+\.(path|asset|bundle|renderer|bones)$") ||
-                    attach && (key is "target.prefab" or "renderer" or "lod_anchor" || key.StartsWith("lod_anchor."));
+                    attach && (key is "target.prefab" or "renderer" or "target_bones" or "lod_anchor" || key.StartsWith("lod_anchor."));
             }
             foreach (var key in old.Keys.Where(TargetKey)) values[key] = null;
             values["target.path"] = primary.Path;
             values["target.asset"] = primary.Asset;
+            var allLods = !attach || old.GetValueOrDefault("lod_coverage", "all") == "all";
+            var siblings = allLods ? family.Where(m => m != primary).ToArray() : [];
             if (attach)
             {
                 values["target.prefab"] = target.Choice.Prefab;
                 values["renderer"] = primary.Renderer;
+                if (boneMount)
+                {
+                    if ((old.ContainsKey("target_bones") && (primary.Bones is null || primary.Bones.Count == 0)) ||
+                        siblings.Any(m => m.Bones is null || m.Bones.Count == 0))
+                        throw new IOException(string.Format(LanguageService.Instance["weapon.noMesh"], name, target.Choice.Id));
+                    if (primary.Bones is { Count: > 0 })
+                        values["target_bones"] = string.Join(",", primary.Bones);
+                }
             }
-            var allLods = !attach || old.GetValueOrDefault("lod_coverage", "all") == "all";
-            var siblings = allLods ? family.Where(m => m != primary).ToArray() : [];
-            var index = 1;
-            foreach (var mesh in siblings)
-            {
-                var prefix = "lod." + index++ + ".";
-                values[prefix + "path"] = mesh.Path;
-                values[prefix + "asset"] = mesh.Asset;
-                if (attach) values[prefix + "renderer"] = mesh.Renderer;
-            }
-            if (attach && string.IsNullOrEmpty(old.GetValueOrDefault("bone")))
+            WriteLods(values, siblings, attach, compactAssembly, boneMount);
+            if (attach && !boneMount)
             {
                 var common = primary.Renderer.Split('/').SkipLast(1).ToArray();
                 foreach (var mesh in siblings)
@@ -131,15 +137,94 @@ internal static class WeaponRetargeting
                 for (var suffix = 2; ini.ContainsKey(name) || changes.ContainsKey(name); suffix++) name = stem + "_" + suffix;
                 var fields = new Dictionary<string, string?> { ["target.path"] = meshes[0].Path,
                     ["target.asset"] = meshes[0].Asset, ["handling"] = "skip" };
-                for (var i = 1; i < meshes.Length; i++)
-                {
-                    fields[$"lod.{i}.path"] = meshes[i].Path;
-                    fields[$"lod.{i}.asset"] = meshes[i].Asset;
-                }
+                WriteLods(fields, meshes[1..], false, compactAssembly);
                 changes.Add(name, fields);
             }
         }
+        // Compact Physics bindings derive their original source from Replace.
+        // Capture it before changing any of the referenced targets, and prune
+        // LOD bindings that no longer exist on a target weapon with fewer LODs.
+        foreach (var (section, fields) in ini.Where(s => s.Value.GetValueOrDefault("type") == "physics"))
+        {
+            var sources = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            var touched = false;
+            var remainingBindings = 0;
+            foreach (var (key, rule) in fields)
+            {
+                if (!Regex.IsMatch(key, @"^bind\.[^.]+\.rule$"))
+                    continue;
+                if (!changes.ContainsKey(rule) && !removed.Contains(rule))
+                {
+                    remainingBindings++;
+                    continue;
+                }
+                if (!ini.TryGetValue(rule, out var previous))
+                    continue;
+                touched = true;
+                var prefix = key[..^"rule".Length];
+                if (!uint.TryParse(fields.GetValueOrDefault(prefix + "lod"), out var level))
+                    throw new IOException("Invalid Physics binding LOD in " + section);
+                var lodExists = !removed.Contains(rule) &&
+                    (level == 0 || (changes[rule].TryGetValue($"lod.{level}.asset", out var newAsset) && newAsset is not null));
+                if (!lodExists)
+                {
+                    foreach (var bindingKey in fields.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+                        sources[bindingKey] = null;
+                    continue;
+                }
+                remainingBindings++;
+                if (fields.ContainsKey(prefix + "source.path") || fields.ContainsKey(prefix + "source.asset"))
+                    continue;
+                var targetPrefix = level == 0 ? "target." : $"lod.{level}.";
+                sources[prefix + "source.path"] = previous.GetValueOrDefault(targetPrefix + "path")
+                    ?? (level == 0 ? null : previous.GetValueOrDefault("lod.path"))
+                    ?? throw new IOException("Missing Physics binding path in " + section);
+                sources[prefix + "source.asset"] = previous.GetValueOrDefault(targetPrefix + "asset")
+                    ?? throw new IOException("Missing Physics binding asset in " + section);
+            }
+            if (touched && remainingBindings == 0)
+                throw new IOException(string.Format(LanguageService.Instance["weapon.noMesh"], section, target.Choice.Id));
+            if (fields.TryGetValue("targets", out var targetList))
+            {
+                var rules = targetList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var kept = rules.Where(r => !removed.Contains(r)).ToArray();
+                if (kept.Length != rules.Length)
+                {
+                    if (kept.Length == 0)
+                        throw new IOException(string.Format(LanguageService.Instance["weapon.noMesh"], section, target.Choice.Id));
+                    sources["targets"] = string.Join(",", kept);
+                }
+            }
+            if (sources.Count != 0) changes.Add(section, sources);
+        }
         return ModService.UpdateIni(original, changes, removed);
+    }
+
+    private static void WriteLods(Dictionary<string, string?> fields, WeaponMeshTarget[] lods,
+        bool attach, bool compactAssembly, bool boneMount = false)
+    {
+        string? sharedPath = null;
+        if (compactAssembly && !attach)
+        {
+            sharedPath = lods.GroupBy(mesh => mesh.Path).Where(group => group.Count() > 1)
+                .OrderByDescending(group => group.Count()).ThenBy(group => group.Key, StringComparer.Ordinal)
+                .FirstOrDefault()?.Key;
+            if (sharedPath is not null) fields["lod.path"] = sharedPath;
+        }
+
+        for (var i = 0; i < lods.Length; i++)
+        {
+            var mesh = lods[i];
+            var prefix = $"lod.{i + 1}.";
+            if (mesh.Path != sharedPath) fields[prefix + "path"] = mesh.Path;
+            fields[prefix + "asset"] = mesh.Asset;
+            if (attach)
+            {
+                fields[prefix + "renderer"] = mesh.Renderer;
+                if (boneMount && mesh.Bones is { Count: > 0 })
+                    fields[prefix + "bones"] = string.Join(",", mesh.Bones);
+            }
+        }
     }
 
     private static bool IsMeshBridge(string text)

@@ -37,7 +37,7 @@ internal sealed record WeaponChoice(string Id, string NameZh, string NameEn, str
 
 internal sealed record WeaponNode(string Position, string Rotation, string Scale);
 internal sealed record WeaponMeshTarget(string Path, string Asset, string Bundle, string Renderer, int Lod, string Role,
-    IReadOnlyList<WeaponNode>? Nodes = null);
+    IReadOnlyList<WeaponNode>? Nodes = null, IReadOnlyList<string>? Bones = null);
 internal sealed record WeaponTarget(WeaponChoice Choice, IReadOnlyList<WeaponMeshTarget> Meshes);
 internal sealed class WeaponListing(IReadOnlyList<WeaponChoice> choices, Func<WeaponChoice, CancellationToken, WeaponTarget> resolve)
 {
@@ -147,6 +147,20 @@ internal sealed class WeaponCatalog
             var roots = manager.assetsFileList.SelectMany(f => f.ObjectsDic.Values).OfType<GameObject>()
                 .Where(g => g.m_Name.Equals(rootName, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (roots.Length != 1 || roots[0].m_Transform is null) throw new InvalidDataException("Weapon Prefab root was not resolved: " + choice.Prefab);
+            var transformPaths = new Dictionary<Transform, string>();
+            void IndexTransforms(Transform transform, string path, int depth)
+            {
+                token.ThrowIfCancellationRequested();
+                if (depth > 128) throw new InvalidDataException("Weapon hierarchy is too deep.");
+                transformPaths[transform] = path;
+                foreach (var child in transform.m_Children)
+                {
+                    if (!child.TryGet(out var next) || !next.m_GameObject.TryGet(out var childObject))
+                        throw new InvalidDataException("Unresolved weapon Transform.");
+                    IndexTransforms(next, path.Length == 0 ? childObject.m_Name : path + "/" + childObject.m_Name, depth + 1);
+                }
+            }
+            IndexTransforms(roots[0].m_Transform, "", 0);
             var targets = new List<WeaponMeshTarget>();
             void Visit(Transform transform, string path, IReadOnlyList<WeaponNode> nodes, int depth)
             {
@@ -183,8 +197,26 @@ internal sealed class WeaponCatalog
                     // through this weapon's native container/preload identity.
                     // Never emit a global replacement of a shared game Mesh.
                     var logicalTarget = WeaponId(mesh.Container) == choice.Id ? mesh.Container : choice.Prefab;
+                    string[]? bones = null;
+                    if (go.m_SkinnedMeshRenderer?.m_Bones is { Count: > 0 } bonePointers)
+                    {
+                        var resolved = new List<string>(bonePointers.Count);
+                        var complete = true;
+                        foreach (var bonePointer in bonePointers)
+                        {
+                            if (!bonePointer.TryGet(out var boneTransform) ||
+                                !transformPaths.TryGetValue(boneTransform, out var bonePath) ||
+                                bonePath.Length == 0)
+                            {
+                                complete = false;
+                                break;
+                            }
+                            resolved.Add(bonePath);
+                        }
+                        if (complete) bones = resolved.ToArray();
+                    }
                     targets.Add(new(logicalTarget, mesh.Name, mesh.Source, path,
-                        lod.Success ? int.Parse(lod.Groups[1].Value) : 0, Role(mesh.Name), nodes));
+                        lod.Success ? int.Parse(lod.Groups[1].Value) : 0, Role(mesh.Name), nodes, bones));
                 }
                 foreach (var child in transform.m_Children)
                 {

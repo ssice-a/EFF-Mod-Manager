@@ -1,3 +1,9 @@
+# EFF Mod Manager v0.2.9
+
+- Supports weapon retargeting for Format 3 compact assembly (`assembly_version=1`), including shared `lod.path` updates and preserving immutable original source bindings on compact Physics declarations.
+
+Requires Windows x64 and .NET 9 Desktop Runtime. Existing settings and Mods are preserved.
+
 # EFF Mod Manager v0.2.8
 
 - Coordinates Endfield index checks, imports, and content rebinding with AnimeStudio through the shared workspace lock.

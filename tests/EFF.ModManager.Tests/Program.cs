@@ -36,6 +36,7 @@ try
     VerifyLegacyEffectPrefabParsing();
     VerifyLegacyMigrationToolExtraction(fixture);
     VerifyManualModFolderChanges(fixture);
+    VerifyModServiceV2IniAndHotkeys(fixture);
     VerifyModRenameTransaction(fixture);
     VerifyCompiledModCacheMigration(fixture);
     VerifyExternalDllVersionDetection(fixture);
@@ -220,6 +221,47 @@ static void VerifyManualModFolderChanges(string fixtureRoot)
     if (ModService.Scan(game).Count != 0)
         throw new InvalidOperationException("A manually deleted Mod folder remained in a fresh scan.");
     Console.WriteLine("PASS: a fresh Mod scan reflects folders added or removed outside the manager.");
+}
+
+static void VerifyModServiceV2IniAndHotkeys(string fixtureRoot)
+{
+    var game = Path.Combine(fixtureRoot, "v2-ini-game");
+    var folder = Path.Combine(ModService.ModsRoot(game), "V2Mod");
+    Directory.CreateDirectory(folder);
+    var iniPath = Path.Combine(folder, "mod.ini");
+    File.WriteAllText(iniPath,
+        "[Mod]\nformat=3\nid=V2Mod\nName=Initial\ncontrols=ini\nscript_version=2\n\n" +
+        "; section separator comment\n" +
+        "[RuleToggle]\non=key.press(F6)\ndo=\n    $x = 1\n    $y = 2\n" +
+        "[EventHold]\nkey=CTRL+F7\naction=ActionReset\n" +
+        "[ActionReset]\ncode=\n    $x = 0\n" +
+        "[AnimationWave]\nkey=F8\n");
+    var parsed = ModService.ParseIni(File.ReadAllLines(iniPath));
+    if (parsed["RuleToggle"]["do"] != "$x = 1\n$y = 2" || parsed["RuleToggle"].ContainsKey("$x"))
+        throw new InvalidOperationException("ParseIni did not preserve indented Rule continuation lines.");
+    if (parsed["ActionReset"]["code"] != "$x = 0" || parsed["ActionReset"].ContainsKey("$x"))
+        throw new InvalidOperationException("ParseIni did not preserve indented Action continuation lines.");
+
+    var mod = ModService.Scan(game).Single();
+    var keys = mod.Hotkeys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    if (!keys.Contains("F6  ·  RuleToggle") || !keys.Contains("CTRL+F7  ·  EventHold") || !keys.Contains("F8  ·  AnimationWave"))
+        throw new InvalidOperationException("ModService did not extract v2 Rule/Event/Animation hotkeys.");
+
+    ModService.RenameDisplayName(mod, "Renamed V2");
+    var updated = File.ReadAllText(iniPath);
+    if (updated.IndexOf("Name=Renamed V2", StringComparison.Ordinal) < 0 ||
+        updated.IndexOf("name=Renamed V2", StringComparison.Ordinal) >= 0)
+        throw new InvalidOperationException("RenameDisplayName duplicated case-variant Name= key.");
+    var addedIni = Path.Combine(folder, "no-name.ini");
+    File.WriteAllText(addedIni, "[Mod]\nformat=3\nid=NoName\n\n; comment before next\n[PartA]\n");
+    var addedText = Encoding.UTF8.GetString(ModService.UpdateIni(File.ReadAllBytes(addedIni),
+        new Dictionary<string, IReadOnlyDictionary<string, string?>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Mod"] = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["name"] = "Fresh" }
+        }));
+    if (addedText.IndexOf("name=Fresh", StringComparison.Ordinal) > addedText.IndexOf("; comment before next", StringComparison.Ordinal))
+        throw new InvalidOperationException("UpdateIni inserted new field after trailing blank lines and comments.");
+    Console.WriteLine("PASS: v2 INI continuation lines, Rule/Event/Animation hotkeys, case-insensitive rename, and section insertion order.");
 }
 
 static void VerifyModRenameTransaction(string fixtureRoot)
@@ -561,13 +603,25 @@ static void VerifySharedResourceSettings(string fixtureRoot)
         SharedResources.SetResourceRoot(resourceRoot);
         if (Environment.GetEnvironmentVariable("EFF_RESOURCE_ROOT") is not null)
             throw new InvalidOperationException("Selecting a shared resource root must not pin a process-local override.");
+        var animeStudioExe = Path.Combine(fixtureRoot, "AnimeStudio", "AnimeStudio.GUI.exe");
+        File.WriteAllText(SharedResources.SettingsPath, JsonSerializer.Serialize(new
+        {
+            format = "EFF_SHARED_RESOURCES/1",
+            resourceRoot,
+            indexWorkspace = "",
+            animeStudio = animeStudioExe
+        }));
         SharedResources.SetIndexWorkspace(workspace);
+        if (JsonDocument.Parse(File.ReadAllText(SharedResources.SettingsPath)).RootElement.GetProperty("animeStudio").GetString() != animeStudioExe)
+            throw new InvalidOperationException("SetIndexWorkspace overwrote animeStudio.");
         var stored = JsonDocument.Parse(File.ReadAllText(SharedResources.SettingsPath)).RootElement;
         if (stored.GetProperty("resourceRoot").GetString() != resourceRoot ||
             stored.GetProperty("indexWorkspace").GetString() != workspace)
             throw new InvalidOperationException("Shared path settings did not preserve both the tools root and AnimeStudio index workspace.");
 
         SharedResources.SetResourceRoot(Path.Combine(fixtureRoot, "updated-resource-root"));
+        if (JsonDocument.Parse(File.ReadAllText(SharedResources.SettingsPath)).RootElement.GetProperty("animeStudio").GetString() != animeStudioExe)
+            throw new InvalidOperationException("Changing the tools root overwrote the registered AnimeStudio path.");
         if (SharedResources.ResourceRoot != Path.GetFullPath(Path.Combine(fixtureRoot, "updated-resource-root")))
             throw new InvalidOperationException("A resource root changed by another client was not re-read from shared settings.");
         if (SharedResources.IndexWorkspace != workspace)
