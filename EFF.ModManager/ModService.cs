@@ -79,7 +79,8 @@ internal static class ModService
         {
             if ((name.StartsWith("Key", StringComparison.OrdinalIgnoreCase) ||
                  name.StartsWith("Event", StringComparison.OrdinalIgnoreCase) ||
-                 name.StartsWith("Animation", StringComparison.OrdinalIgnoreCase)) &&
+                 name.StartsWith("Animation", StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith("Audio", StringComparison.OrdinalIgnoreCase)) &&
                 values.TryGetValue("key", out var key) && !string.IsNullOrWhiteSpace(key))
             {
                 result.Add($"{key.Trim()}  ·  {name}");
@@ -129,7 +130,8 @@ internal static class ModService
                 ((currentName.StartsWith("Rule", StringComparison.OrdinalIgnoreCase) &&
                   (key.Equals("when", StringComparison.OrdinalIgnoreCase) ||
                    key.Equals("do", StringComparison.OrdinalIgnoreCase) ||
-                   key.Equals("match", StringComparison.OrdinalIgnoreCase))) ||
+                   key.Equals("match", StringComparison.OrdinalIgnoreCase) ||
+                   key.Equals("match.target", StringComparison.OrdinalIgnoreCase))) ||
                  (currentName.StartsWith("Action", StringComparison.OrdinalIgnoreCase) &&
                   key.Equals("code", StringComparison.OrdinalIgnoreCase))))
             {
